@@ -1,0 +1,87 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.3'
+          channel: 'stable'
+
+      - name: Generate Android Platform Files
+        run: |
+          flutter create --platforms=android --project-name bashar_downloader .
+          rm -rf test
+          cp android_custom/MainActivity.kt android/app/src/main/kotlin/com/example/bashar_downloader/MainActivity.kt
+
+      - name: Configure AndroidManifest Permissions & Share Intent
+        run: |
+          python3 -c '
+          import xml.etree.ElementTree as ET
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.READ_EXTERNAL_STORAGE",
+              "android.permission.WRITE_EXTERNAL_STORAGE",
+              "android.permission.READ_MEDIA_VIDEO",
+              "android.permission.READ_MEDIA_IMAGES"
+          ]
+          for p in perms:
+              el = ET.SubElement(root, "uses-permission")
+              el.set(f"{ns}name", p)
+
+          app = root.find("application")
+          app.set(f"{ns}label", "BASHAR")
+          app.set(f"{ns}requestLegacyExternalStorage", "true")
+          app.set(f"{ns}usesCleartextTraffic", "true")
+
+          for activity in app.findall("activity"):
+              if activity.get(f"{ns}name") == ".MainActivity":
+                  intent_filter = ET.SubElement(activity, "intent-filter")
+                  action = ET.SubElement(intent_filter, "action")
+                  action.set(f"{ns}name", "android.intent.action.SEND")
+                  cat = ET.SubElement(intent_filter, "category")
+                  cat.set(f"{ns}name", "android.intent.category.DEFAULT")
+                  data = ET.SubElement(intent_filter, "data")
+                  data.set(f"{ns}mimeType", "text/plain")
+
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          '
+
+      - name: Configure Gradle minSdkVersion 21
+        run: |
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/g' android/app/build.gradle
+          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 21/g' android/app/build.gradle
+
+      - name: Get dependencies & Build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BASHAR-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
